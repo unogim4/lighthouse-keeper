@@ -1,0 +1,370 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>등대지기</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Gowun+Batang:wght@700&family=IBM+Plex+Sans+KR:wght@400;600&display=swap">
+<style>
+/* Layout: one full-bleed night-sea canvas; HUD floats top, overlays sit centered on the water. Single dark theme by choice. */
+:root {
+  --sea: #071423;
+  --sea-2: #0d2238;
+  --ink: #e9e3d3;
+  --muted: #8ea3b8;
+  --beam: #ffc861;
+  --danger: #ff6a55;
+  --display: "Gowun Batang", "Batang", serif;
+  --body: "IBM Plex Sans KR", "Malgun Gothic", system-ui, sans-serif;
+  color-scheme: dark;
+}
+html, body { height: 100%; }
+body { background: var(--sea); color: var(--ink); font-family: var(--body); overflow: hidden; touch-action: none; user-select: none; -webkit-user-select: none; }
+#game { position: relative; height: 100%; }
+canvas { display: block; width: 100%; height: 100%; cursor: crosshair; }
+
+.hud { position: absolute; inset: 0 0 auto 0; display: flex; justify-content: space-between; align-items: flex-start; gap: 12px; padding: 14px 16px; pointer-events: none; }
+.stat { display: grid; gap: 2px; }
+.label { font-size: 11px; letter-spacing: .14em; color: var(--muted); text-transform: uppercase; }
+.value { font-family: var(--display); font-size: 28px; line-height: 1; font-variant-numeric: tabular-nums; }
+.lives { display: flex; gap: 6px; padding-top: 4px; }
+.lamp { width: 12px; height: 18px; border-radius: 6px 6px 2px 2px; background: var(--beam); box-shadow: 0 0 10px var(--beam); transition: opacity .3s, background .3s; }
+.lamp.out { background: var(--sea-2); box-shadow: none; opacity: .7; }
+
+.overlay { position: absolute; inset: 0; display: grid; place-items: center; padding: 16px; background: color-mix(in srgb, var(--sea) 55%, transparent); }
+.panel { max-width: 400px; text-align: center; display: grid; gap: 16px; justify-items: center; }
+.panel h1 { font-family: var(--display); font-size: clamp(40px, 11vw, 64px); margin: 0; letter-spacing: .04em; color: var(--beam); text-shadow: 0 0 28px color-mix(in srgb, var(--beam) 45%, transparent); text-wrap: balance; }
+.panel p { margin: 0; line-height: 1.7; color: var(--ink); font-size: 15px; }
+.panel .hint { color: var(--muted); font-size: 13px; }
+.legend { display: flex; gap: 18px; justify-content: center; flex-wrap: wrap; font-size: 13px; color: var(--muted); }
+.legend b { color: var(--ink); font-weight: 600; }
+button { font: 600 16px var(--body); color: var(--sea); background: var(--beam); border: 0; border-radius: 999px; padding: 12px 30px; cursor: pointer; box-shadow: 0 0 24px color-mix(in srgb, var(--beam) 40%, transparent); }
+button:hover { filter: brightness(1.08); }
+button:focus-visible { outline: 2px solid var(--ink); outline-offset: 3px; }
+.final { font-family: var(--display); font-size: 48px; line-height: 1; font-variant-numeric: tabular-nums; }
+</style>
+<style>html,body{margin:0}[hidden]{display:none!important}</style>
+</head>
+<body>
+
+<div id="game">
+  <canvas id="c"></canvas>
+  <div class="hud">
+    <div class="stat"><span class="label">점수</span><span class="value" id="score">0</span></div>
+    <div class="stat" style="justify-items:center"><span class="label">등불</span><div class="lives" id="lives"></div></div>
+    <div class="stat" style="justify-items:end"><span class="label">최고 기록</span><span class="value" id="best">0</span></div>
+  </div>
+
+  <div class="overlay" id="start">
+    <div class="panel">
+      <h1>등대지기</h1>
+      <p>밤바다의 배들이 섬으로 다가옵니다.<br>불빛을 비춰 배가 방향을 돌리게 하세요.</p>
+      <div class="legend">
+        <span><b>작은 어선</b> 빠르지만 금방 알아챔</span>
+        <span><b>화물선</b> 느리지만 오래 비춰야 함</span>
+      </div>
+      <p class="hint">마우스·터치로 조준 &nbsp;/&nbsp; ← → 키로 회전</p>
+      <button id="startBtn" type="button">불 밝히기</button>
+    </div>
+  </div>
+
+  <div class="overlay" id="over" hidden>
+    <div class="panel">
+      <span class="label">등불이 모두 꺼졌습니다</span>
+      <div class="final" id="finalScore">0</div>
+      <p id="overMsg"></p>
+      <button id="againBtn" type="button">다시 하기</button>
+    </div>
+  </div>
+</div>
+
+<script>
+(() => {
+  const cv = document.getElementById('c');
+  const ctx = cv.getContext('2d');
+  const $ = id => document.getElementById(id);
+  const css = n => getComputedStyle(document.documentElement).getPropertyValue(n).trim();
+  const C = { sea: css('--sea'), sea2: css('--sea-2'), ink: css('--ink'), beam: css('--beam'), danger: css('--danger'), muted: css('--muted') };
+  const reduce = matchMedia('(prefers-reduced-motion: reduce)').matches;
+
+  let W, H, cx, cy, S, dpr;
+  function resize() {
+    dpr = Math.min(devicePixelRatio || 1, 2);
+    W = cv.clientWidth; H = cv.clientHeight;
+    cv.width = W * dpr; cv.height = H * dpr;
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    cx = W / 2; cy = H / 2 + 10;
+    S = Math.min(W, H) / 700; // world scale
+  }
+  addEventListener('resize', resize); resize();
+
+  const MAX_LIVES = 3;
+  const BEAM_HALF = 0.2;
+  let best = 0;
+  try { best = +localStorage.getItem('lighthouse-best') || 0; } catch (e) {}
+  $('best').textContent = best;
+
+  let state, ships, fx, aim, aimTarget, keys = {}, t, spawnT, score, lives, running = false, last = 0, shake = 0;
+
+  function reset() {
+    ships = []; fx = []; aim = -Math.PI / 2; aimTarget = aim;
+    t = 0; spawnT = 1; score = 0; lives = MAX_LIVES; shake = 0;
+    renderHud();
+  }
+
+  function renderHud() {
+    $('score').textContent = score;
+    $('lives').innerHTML = Array.from({ length: MAX_LIVES }, (_, i) => `<span class="lamp${i >= lives ? ' out' : ''}"></span>`).join('');
+  }
+
+  const islandR = () => 46 * S;
+  const spawnDist = () => Math.hypot(W, H) / 2 + 30;
+  const beamLen = () => {
+    // fog rolls in after 60s, shortening the beam
+    const fog = Math.min(1, Math.max(0, (t - 60) / 90));
+    return spawnDist() * (1 - 0.38 * fog);
+  };
+
+  function spawn() {
+    const big = Math.random() < Math.min(0.45, 0.15 + t / 200);
+    const a = Math.random() * Math.PI * 2;
+    const d = spawnDist();
+    const speedUp = 1 + t / 90;
+    ships.push({
+      big, a, d,
+      x: cx + Math.cos(a) * d, y: cy + Math.sin(a) * d,
+      // aim near (not exactly at) the island
+      heading: a + Math.PI + (Math.random() - 0.5) * 0.25,
+      speed: (big ? 22 : 46) * S * speedUp * (0.85 + Math.random() * 0.3),
+      need: big ? 1.0 : 0.38,
+      lit: 0, turning: false, gone: false, alpha: 0, bob: Math.random() * 6,
+    });
+  }
+
+  function angleDiff(a, b) { return Math.atan2(Math.sin(a - b), Math.cos(a - b)); }
+
+  let audio;
+  function tone(freq, dur, type = 'sine', vol = 0.08) {
+    if (!audio) return;
+    const o = audio.createOscillator(), g = audio.createGain();
+    o.type = type; o.frequency.value = freq;
+    g.gain.setValueAtTime(vol, audio.currentTime);
+    g.gain.exponentialRampToValueAtTime(0.0001, audio.currentTime + dur);
+    o.connect(g).connect(audio.destination);
+    o.start(); o.stop(audio.currentTime + dur);
+  }
+
+  function update(dt) {
+    t += dt;
+    // aim
+    if (keys.ArrowLeft || keys.a) aimTarget -= 3.2 * dt;
+    if (keys.ArrowRight || keys.d) aimTarget += 3.2 * dt;
+    aim += angleDiff(aimTarget, aim) * Math.min(1, dt * 14);
+
+    spawnT -= dt;
+    if (spawnT <= 0) {
+      spawn();
+      spawnT = Math.max(0.55, 2.4 - t / 45) * (0.7 + Math.random() * 0.6);
+    }
+
+    const bl = beamLen(), ir = islandR();
+    for (const s of ships) {
+      s.alpha = Math.min(1, s.alpha + dt * 1.5);
+      s.bob += dt;
+      if (s.turning) {
+        s.heading += angleDiff(s.turnTo, s.heading) * Math.min(1, dt * 3);
+        s.speed *= 1 + dt * 0.4;
+        s.alpha -= dt * 0.25;
+        if (s.alpha <= 0) s.gone = true;
+      } else {
+        const ang = Math.atan2(s.y - cy, s.x - cx);
+        const dist = Math.hypot(s.x - cx, s.y - cy);
+        const inBeam = Math.abs(angleDiff(ang, aim)) < BEAM_HALF + 6 * S / Math.max(dist, 1) && dist < bl;
+        s.lit = inBeam ? s.lit + dt : Math.max(0, s.lit - dt * 0.5);
+        if (s.lit >= s.need) {
+          s.turning = true;
+          s.turnTo = ang + (Math.random() < 0.5 ? -0.5 : 0.5);
+          // closer saves are worth more
+          const pts = (s.big ? 2 : 1) + (dist < ir * 3 ? 1 : 0);
+          score += pts;
+          fx.push({ kind: 'saved', x: s.x, y: s.y, life: 1, pts });
+          tone(s.big ? 330 : 660, 0.25, 'triangle');
+          renderHud();
+        }
+        if (dist < ir + (s.big ? 12 : 7) * S) {
+          s.gone = true; lives--; shake = 0.4;
+          fx.push({ kind: 'wreck', x: s.x, y: s.y, life: 1 });
+          tone(90, 0.5, 'sawtooth', 0.12);
+          renderHud();
+          if (lives <= 0) return gameOver();
+        }
+      }
+      s.x += Math.cos(s.heading) * s.speed * dt;
+      s.y += Math.sin(s.heading) * s.speed * dt;
+    }
+    ships = ships.filter(s => !s.gone && Math.hypot(s.x - cx, s.y - cy) < spawnDist() + 80);
+    for (const f of fx) f.life -= dt * (f.kind === 'wreck' ? 0.8 : 1.1);
+    fx = fx.filter(f => f.life > 0);
+    shake = Math.max(0, shake - dt);
+  }
+
+  function drawSea() {
+    const g = ctx.createRadialGradient(cx, cy, 0, cx, cy, Math.hypot(W, H) / 1.6);
+    g.addColorStop(0, C.sea2); g.addColorStop(1, C.sea);
+    ctx.fillStyle = g; ctx.fillRect(0, 0, W, H);
+    // wave glints
+    ctx.strokeStyle = C.muted; ctx.lineWidth = 1;
+    const step = 46 * Math.max(S, 0.6);
+    for (let y = 0, row = 0; y < H + step; y += step, row++) {
+      for (let x = (row % 2) * step / 2; x < W + step; x += step) {
+        const ph = (reduce ? 0 : t * 0.8) + x * 0.02 + y * 0.03;
+        ctx.globalAlpha = 0.06 + 0.05 * Math.sin(ph);
+        const ox = Math.sin(ph) * 4;
+        ctx.beginPath(); ctx.moveTo(x - 7 + ox, y); ctx.quadraticCurveTo(x + ox, y - 3, x + 7 + ox, y); ctx.stroke();
+      }
+    }
+    ctx.globalAlpha = 1;
+  }
+
+  function drawBeam() {
+    const bl = beamLen();
+    ctx.save();
+    ctx.globalCompositeOperation = 'lighter';
+    const g = ctx.createRadialGradient(cx, cy, 0, cx, cy, bl);
+    g.addColorStop(0, 'rgba(255,200,97,0.55)');
+    g.addColorStop(0.5, 'rgba(255,200,97,0.16)');
+    g.addColorStop(1, 'rgba(255,200,97,0)');
+    ctx.fillStyle = g;
+    ctx.beginPath(); ctx.moveTo(cx, cy); ctx.arc(cx, cy, bl, aim - BEAM_HALF, aim + BEAM_HALF); ctx.closePath(); ctx.fill();
+    // soft halo
+    const h = ctx.createRadialGradient(cx, cy, 0, cx, cy, 120 * S);
+    h.addColorStop(0, 'rgba(255,200,97,0.25)'); h.addColorStop(1, 'rgba(255,200,97,0)');
+    ctx.fillStyle = h; ctx.beginPath(); ctx.arc(cx, cy, 120 * S, 0, Math.PI * 2); ctx.fill();
+    ctx.restore();
+  }
+
+  function drawIsland() {
+    const r = islandR();
+    ctx.fillStyle = '#1c2a33';
+    ctx.beginPath();
+    for (let i = 0; i <= 20; i++) {
+      const a = i / 20 * Math.PI * 2;
+      const rr = r * (1 + 0.12 * Math.sin(a * 3) + 0.06 * Math.cos(a * 5));
+      i ? ctx.lineTo(cx + Math.cos(a) * rr, cy + Math.sin(a) * rr) : ctx.moveTo(cx + Math.cos(a) * rr, cy + Math.sin(a) * rr);
+    }
+    ctx.fill();
+    ctx.strokeStyle = 'rgba(233,227,211,0.18)'; ctx.lineWidth = 2; ctx.stroke();
+    // tower (top-down: ring + lamp)
+    ctx.fillStyle = C.ink; ctx.beginPath(); ctx.arc(cx, cy, 14 * S, 0, Math.PI * 2); ctx.fill();
+    ctx.fillStyle = C.danger; ctx.beginPath(); ctx.arc(cx, cy, 10 * S, 0, Math.PI * 2); ctx.fill();
+    ctx.fillStyle = C.beam; ctx.shadowColor = C.beam; ctx.shadowBlur = 20;
+    ctx.beginPath(); ctx.arc(cx, cy, 6 * S, 0, Math.PI * 2); ctx.fill();
+    ctx.shadowBlur = 0;
+  }
+
+  function drawShip(s) {
+    const len = (s.big ? 34 : 18) * S, wid = (s.big ? 11 : 7) * S;
+    const dist = Math.hypot(s.x - cx, s.y - cy);
+    const ang = Math.atan2(s.y - cy, s.x - cx);
+    const lit = Math.abs(angleDiff(ang, aim)) < BEAM_HALF && dist < beamLen();
+    ctx.save();
+    ctx.globalAlpha = Math.max(0, s.alpha);
+    ctx.translate(s.x, s.y);
+    // wake
+    ctx.strokeStyle = 'rgba(233,227,211,0.15)'; ctx.lineWidth = 1.5;
+    ctx.beginPath();
+    ctx.moveTo(-Math.cos(s.heading) * len * 0.5, -Math.sin(s.heading) * len * 0.5);
+    ctx.lineTo(-Math.cos(s.heading) * len * 1.6, -Math.sin(s.heading) * len * 1.6);
+    ctx.stroke();
+    ctx.rotate(s.heading + Math.sin(s.bob * 2) * 0.03);
+    // hull
+    ctx.fillStyle = lit || s.turning ? C.ink : '#3a4c5e';
+    ctx.beginPath();
+    ctx.moveTo(len / 2, 0);
+    ctx.quadraticCurveTo(len * 0.2, -wid / 2, -len / 2, -wid / 2);
+    ctx.lineTo(-len / 2, wid / 2);
+    ctx.quadraticCurveTo(len * 0.2, wid / 2, len / 2, 0);
+    ctx.fill();
+    if (s.big) { ctx.fillStyle = lit ? '#b9ad94' : '#2a3a4a'; for (let i = 0; i < 3; i++) ctx.fillRect(-len * 0.38 + i * len * 0.2, -wid * 0.28, len * 0.15, wid * 0.56); }
+    // mast light: visible in the dark, red while still a threat
+    ctx.fillStyle = s.turning ? '#7be0a6' : C.danger;
+    ctx.shadowColor = ctx.fillStyle; ctx.shadowBlur = 8;
+    ctx.beginPath(); ctx.arc(-len * 0.1, 0, 2.2 * S + 0.8, 0, Math.PI * 2); ctx.fill();
+    ctx.restore();
+    // lit progress ring
+    if (!s.turning && s.lit > 0) {
+      ctx.strokeStyle = C.beam; ctx.lineWidth = 2.5;
+      ctx.beginPath(); ctx.arc(s.x, s.y, len * 0.8, -Math.PI / 2, -Math.PI / 2 + Math.PI * 2 * Math.min(1, s.lit / s.need)); ctx.stroke();
+    }
+  }
+
+  function drawFx() {
+    ctx.textAlign = 'center';
+    for (const f of fx) {
+      if (f.kind === 'saved') {
+        ctx.globalAlpha = f.life;
+        ctx.fillStyle = C.beam; ctx.font = `700 ${18 * Math.max(S, .8)}px ${css('--display')}`;
+        ctx.fillText('+' + f.pts, f.x, f.y - 22 - (1 - f.life) * 30);
+      } else {
+        ctx.globalAlpha = f.life;
+        ctx.strokeStyle = C.danger; ctx.lineWidth = 2;
+        for (let i = 0; i < 3; i++) { ctx.beginPath(); ctx.arc(f.x, f.y, (1 - f.life) * 50 * S + i * 10 * S, 0, Math.PI * 2); ctx.stroke(); }
+      }
+    }
+    ctx.globalAlpha = 1;
+  }
+
+  function draw() {
+    ctx.save();
+    if (shake > 0 && !reduce) ctx.translate((Math.random() - .5) * 12 * shake, (Math.random() - .5) * 12 * shake);
+    drawSea();
+    drawBeam();
+    for (const s of ships) drawShip(s);
+    drawIsland();
+    drawFx();
+    ctx.restore();
+  }
+
+  function loop(now) {
+    const dt = Math.min(0.05, (now - last) / 1000 || 0); last = now;
+    if (running) update(dt); else t += dt * 0.3;
+    draw();
+    requestAnimationFrame(loop);
+  }
+
+  function start() {
+    try { audio = audio || new (window.AudioContext || window.webkitAudioContext)(); audio.resume(); } catch (e) {}
+    reset(); running = true;
+    $('start').hidden = true; $('over').hidden = true;
+    cv.focus();
+  }
+
+  function gameOver() {
+    running = false;
+    if (score > best) { best = score; try { localStorage.setItem('lighthouse-best', best); } catch (e) {} $('best').textContent = best; }
+    $('finalScore').textContent = score;
+    $('overMsg').textContent = score >= best && score > 0 ? '새 최고 기록입니다. 배들이 무사히 돌아갔어요.' : `최고 기록 ${best}점. 조금만 더 버텨 보세요.`;
+    $('over').hidden = false;
+    $('againBtn').focus();
+  }
+
+  function pointAt(e) {
+    const r = cv.getBoundingClientRect();
+    aimTarget = Math.atan2(e.clientY - r.top - cy, e.clientX - r.left - cx);
+  }
+  cv.addEventListener('pointermove', pointAt);
+  cv.addEventListener('pointerdown', pointAt);
+  addEventListener('keydown', e => { keys[e.key] = true; if (e.key.startsWith('Arrow')) e.preventDefault(); });
+  addEventListener('keyup', e => { keys[e.key] = false; });
+  $('startBtn').addEventListener('click', start);
+  $('againBtn').addEventListener('click', start);
+
+  reset();
+  // idle demo: a couple of ships drifting behind the title screen
+  for (let i = 0; i < 3; i++) { spawn(); const s = ships[i]; s.x = cx + (s.x - cx) * 0.6; s.y = cy + (s.y - cy) * 0.6; s.speed = 0; s.alpha = 1; }
+  requestAnimationFrame(loop);
+})();
+</script>
+</body>
+</html>
