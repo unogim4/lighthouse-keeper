@@ -1,4 +1,5 @@
 # 등대지기 (Lighthouse Keeper)
+> **EN** — A browser arcade game: sweep a lighthouse beam over incoming ships to turn them away before they hit the island. Single HTML file, no install. Play: https://unogim4.github.io/lighthouse-keeper/
 
 밤바다에서 등대 불빛을 비춰, 섬으로 다가오는 배들이 방향을 돌리게 하는 브라우저 아케이드 게임입니다.
 
